@@ -22,9 +22,9 @@ public class FileUrlService {
     private String serverPort;
 
     /**
-     * Construye la URL completa a partir de la llave almacenada
-     * @param key La llave/ruta del archivo (ej: auditorios/imagenes/uuid-123_imagen.jpg)
-     * @return URL completa para acceder al archivo
+     * Construye la URL completa a partir de la llave almacenada.
+     * Nota: Para S3, genera una URL pública. Si el bucket es privado,
+     * se debe usar S3Service.getPresignedUrl() en su lugar.
      */
     public String buildUrl(String key) {
         if (key == null || key.isEmpty()) {
@@ -32,12 +32,12 @@ public class FileUrlService {
         }
 
         // Si hay CloudFront configurado, usar esa URL
-        if (!cloudfrontDomain.isEmpty()) {
+        if (cloudfrontDomain != null && !cloudfrontDomain.isEmpty()) {
             return "https://" + cloudfrontDomain + "/" + key;
         }
 
-        // Si hay bucket S3 configurado, construir URL de S3
-        if (!bucketName.isEmpty()) {
+        // Si hay bucket S3 configurado, construir URL de S3 (formato público)
+        if (bucketName != null && !bucketName.isEmpty()) {
             return String.format("https://%s.s3.%s.amazonaws.com/%s", bucketName, region, key);
         }
 
@@ -47,8 +47,6 @@ public class FileUrlService {
 
     /**
      * Extrae la llave de una URL (útil para migración o conversión)
-     * @param url URL completa del archivo
-     * @return La llave extraída
      */
     public String extractKey(String url) {
         if (url == null || url.isEmpty()) {
@@ -56,17 +54,20 @@ public class FileUrlService {
         }
 
         // Si es URL de CloudFront
-        if (url.contains(cloudfrontDomain)) {
+        if (cloudfrontDomain != null && !cloudfrontDomain.isEmpty() && url.contains(cloudfrontDomain)) {
             int index = url.indexOf(cloudfrontDomain) + cloudfrontDomain.length() + 1;
             return url.substring(index);
         }
 
         // Si es URL de S3
-        if (url.contains("s3.amazonaws.com") || url.contains("s3.")) {
+        if (bucketName != null && !bucketName.isEmpty() && (url.contains("s3.amazonaws.com") || url.contains("s3."))) {
             int index = url.indexOf(bucketName);
             if (index != -1) {
-                index = url.indexOf("/", index + bucketName.length()) + 1;
-                return url.substring(index);
+                // Busca el siguiente slash después del nombre del bucket
+                int slashIndex = url.indexOf("/", index + bucketName.length());
+                if (slashIndex != -1) {
+                    return url.substring(slashIndex + 1);
+                }
             }
         }
 
@@ -82,8 +83,3 @@ public class FileUrlService {
         return url;
     }
 }
-
-
-
-
-

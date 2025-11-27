@@ -33,7 +33,8 @@ public class AuditorioService {
     }
 
     /**
-     * Convierte un Auditorio a DTO con URLs completas
+     * Convierte un Auditorio a DTO con URLs completas.
+     * CAMBIO: Prioriza URLs presignadas de S3 para visualizar contenido privado.
      */
     public AuditorioDTO toDTO(Auditorio auditorio) {
         if (auditorio == null) {
@@ -46,34 +47,45 @@ public class AuditorioService {
         dto.setDescripcion(auditorio.getDescripcion());
         dto.setUbicacion(auditorio.getUbicacion());
         dto.setActivo(auditorio.getActivo());
-        // Construir URLs completas desde las llaves (manejar nulls)
-        dto.setImagenUrl(auditorio.getImagenKey() != null ? 
-            fileUrlService.buildUrl(auditorio.getImagenKey()) : null);
-        dto.setVideoUrl(auditorio.getVideoKey() != null ? 
-            fileUrlService.buildUrl(auditorio.getVideoKey()) : null);
+
+        // Lógica para Imagen: Intentar S3 presigned -> Fallback a Local/Static
+        if (auditorio.getImagenKey() != null && !auditorio.getImagenKey().isEmpty()) {
+            String url;
+            try {
+                // Genera URL temporal válida (ej: 15 min) para ver la imagen privada
+                url = s3Service.getPresignedUrl(auditorio.getImagenKey());
+            } catch (Exception e) {
+                // Si S3 no está configurado o falla, usar construcción de URL local/estática
+                url = fileUrlService.buildUrl(auditorio.getImagenKey());
+            }
+            dto.setImagenUrl(url);
+        }
+
+        // Lógica para Video
+        if (auditorio.getVideoKey() != null && !auditorio.getVideoKey().isEmpty()) {
+            String url;
+            try {
+                url = s3Service.getPresignedUrl(auditorio.getVideoKey());
+            } catch (Exception e) {
+                url = fileUrlService.buildUrl(auditorio.getVideoKey());
+            }
+            dto.setVideoUrl(url);
+        }
+
         return dto;
     }
 
-    /**
-     * Obtiene un auditorio con URLs completas
-     */
     public Optional<AuditorioDTO> getAuditorioDTOById(Long id) {
         return auditorioRepository.findById(id)
                 .map(this::toDTO);
     }
 
-    /**
-     * Obtiene todos los auditorios con URLs completas
-     */
     public List<AuditorioDTO> getAllAuditoriosDTO() {
         return auditorioRepository.findAll().stream()
                 .map(this::toDTO)
                 .collect(Collectors.toList());
     }
 
-    /**
-     * Obtiene auditorios activos con URLs completas
-     */
     public List<AuditorioDTO> getAuditoriosActivosDTO() {
         return auditorioRepository.findByActivoTrue().stream()
                 .map(this::toDTO)
@@ -81,7 +93,6 @@ public class AuditorioService {
     }
 
     public Auditorio createAuditorio(Auditorio auditorio) {
-        // Verificar si ya existe un auditorio con el mismo nombre
         if (auditorioRepository.findByNombre(auditorio.getNombre()).isPresent()) {
             throw new RuntimeException("Ya existe un auditorio con el nombre: " + auditorio.getNombre());
         }
@@ -91,98 +102,110 @@ public class AuditorioService {
     public Auditorio updateAuditorio(Long id, Auditorio auditorioDetails) {
         Auditorio auditorio = auditorioRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Auditorio no encontrado"));
-        
+
         auditorio.setNombre(auditorioDetails.getNombre());
         auditorio.setCapacidad(auditorioDetails.getCapacidad());
         auditorio.setDescripcion(auditorioDetails.getDescripcion());
         auditorio.setUbicacion(auditorioDetails.getUbicacion());
         auditorio.setActivo(auditorioDetails.getActivo());
-        
-        // Si se envía una URL, extraer la llave antes de guardar
+
         if (auditorioDetails.getImagenKey() != null) {
             auditorio.setImagenKey(fileUrlService.extractKey(auditorioDetails.getImagenKey()));
         }
         if (auditorioDetails.getVideoKey() != null) {
             auditorio.setVideoKey(fileUrlService.extractKey(auditorioDetails.getVideoKey()));
         }
-        
+
         return auditorioRepository.save(auditorio);
     }
 
+    /**
+     * CAMBIO: Elimina los archivos asociados en S3/Local antes de borrar el registro.
+     */
     public void deleteAuditorio(Long id) {
+        Auditorio auditorio = auditorioRepository.findById(id)
+                .orElseThrow(() -> new RuntimeException("Auditorio no encontrado"));
+
+        // Eliminar imagen si existe
+        if (auditorio.getImagenKey() != null) {
+            try {
+                s3Service.deleteFile(auditorio.getImagenKey());
+            } catch (Exception e) {
+                // Si falla S3, intentar local por si acaso
+                localStorageService.deleteFile(auditorio.getImagenKey());
+            }
+        }
+
+        // Eliminar video si existe
+        if (auditorio.getVideoKey() != null) {
+            try {
+                s3Service.deleteFile(auditorio.getVideoKey());
+            } catch (Exception e) {
+                localStorageService.deleteFile(auditorio.getVideoKey());
+            }
+        }
+
         auditorioRepository.deleteById(id);
     }
 
     public String uploadImagen(Long auditorioId, MultipartFile file) throws Exception {
         Auditorio auditorio = auditorioRepository.findById(auditorioId)
                 .orElseThrow(() -> new RuntimeException("Auditorio no encontrado"));
-        
-        String key; // Guardar solo la llave, no la URL completa
-        
-        // Intentar usar S3, si falla usar almacenamiento local
+
+        String key;
+        boolean isS3 = false;
+
         try {
             System.out.println("Intentando subir imagen a S3...");
-            // Eliminar imagen anterior si existe
             if (auditorio.getImagenKey() != null) {
                 s3Service.deleteFile(auditorio.getImagenKey());
             }
             key = s3Service.uploadFile(file, "auditorios/imagenes");
+            isS3 = true;
             System.out.println("✓ Imagen subida exitosamente a S3 con key: " + key);
         } catch (Exception e) {
-            // S3 no está configurado o hay error, usar almacenamiento local
-            System.err.println("✗ Error al subir a S3: " + e.getMessage());
-            System.err.println("  Causa: " + (e.getCause() != null ? e.getCause().getMessage() : "N/A"));
-            e.printStackTrace();
-            System.out.println("Usando almacenamiento local como fallback...");
+            System.err.println("✗ Error S3, usando local: " + e.getMessage());
             if (auditorio.getImagenKey() != null) {
                 localStorageService.deleteFile(auditorio.getImagenKey());
             }
             key = localStorageService.uploadFile(file, "auditorios/imagenes");
             System.out.println("✓ Imagen guardada localmente con key: " + key);
         }
-        
-        // Guardar solo la llave en la BD
+
         auditorio.setImagenKey(key);
         auditorioRepository.save(auditorio);
-        
-        // Retornar URL completa para el frontend
-        return fileUrlService.buildUrl(key);
+
+        // Retornar URL firmada si es S3, o URL simple si es local
+        return isS3 ? s3Service.getPresignedUrl(key) : fileUrlService.buildUrl(key);
     }
 
     public String uploadVideo(Long auditorioId, MultipartFile file) throws Exception {
         Auditorio auditorio = auditorioRepository.findById(auditorioId)
                 .orElseThrow(() -> new RuntimeException("Auditorio no encontrado"));
-        
-        String key; // Guardar solo la llave, no la URL completa
-        
-        // Intentar usar S3, si falla usar almacenamiento local
+
+        String key;
+        boolean isS3 = false;
+
         try {
             System.out.println("Intentando subir video a S3...");
-            // Eliminar video anterior si existe
             if (auditorio.getVideoKey() != null) {
                 s3Service.deleteFile(auditorio.getVideoKey());
             }
             key = s3Service.uploadFile(file, "auditorios/videos");
+            isS3 = true;
             System.out.println("✓ Video subido exitosamente a S3 con key: " + key);
         } catch (Exception e) {
-            // S3 no está configurado o hay error, usar almacenamiento local
-            System.err.println("✗ Error al subir a S3: " + e.getMessage());
-            System.err.println("  Causa: " + (e.getCause() != null ? e.getCause().getMessage() : "N/A"));
-            e.printStackTrace();
-            System.out.println("Usando almacenamiento local como fallback...");
+            System.err.println("✗ Error S3, usando local: " + e.getMessage());
             if (auditorio.getVideoKey() != null) {
                 localStorageService.deleteFile(auditorio.getVideoKey());
             }
             key = localStorageService.uploadFile(file, "auditorios/videos");
             System.out.println("✓ Video guardado localmente con key: " + key);
         }
-        
-        // Guardar solo la llave en la BD
+
         auditorio.setVideoKey(key);
         auditorioRepository.save(auditorio);
-        
-        // Retornar URL completa para el frontend
-        return fileUrlService.buildUrl(key);
+
+        return isS3 ? s3Service.getPresignedUrl(key) : fileUrlService.buildUrl(key);
     }
 }
-

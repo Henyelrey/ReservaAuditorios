@@ -148,5 +148,57 @@ public class AuditorioController {
                     .body("Error al subir video: " + e.getMessage());
         }
     }
+
+    @PutMapping(value = "/{id}/con-archivos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> updateAuditorioConArchivos(
+            @PathVariable Long id,
+            @RequestParam("nombre") String nombre,
+            @RequestParam("capacidad") Integer capacidad,
+            @RequestParam(value = "descripcion", required = false) String descripcion,
+            @RequestParam(value = "ubicacion", required = false) String ubicacion,
+            @RequestParam(value = "activo", required = false) Boolean activo,
+            @RequestParam(value = "imagen", required = false) MultipartFile imagen,
+            @RequestParam(value = "video", required = false) MultipartFile video) {
+        try {
+            // 1. Preparar el objeto con los datos básicos (igual que al crear)
+            Auditorio auditorio = new Auditorio();
+            auditorio.setNombre(nombre);
+            auditorio.setCapacidad(capacidad);
+            auditorio.setDescripcion(descripcion);
+            auditorio.setUbicacion(ubicacion);
+
+            // Manejo de activo (si viene nulo, usamos el valor por defecto de la clase o true)
+            if (activo != null) {
+                auditorio.setActivo(activo);
+            }
+
+            // 2. Actualizar la información de texto en Base de Datos
+            // Esto actualizará nombre, capacidad, etc.
+            auditorioService.updateAuditorio(id, auditorio);
+
+            // 3. Si el usuario envió una NUEVA imagen, subirla
+            if (imagen != null && !imagen.isEmpty()) {
+                auditorioService.uploadImagen(id, imagen);
+            }
+
+            // 4. Si el usuario envió un NUEVO video, subirlo
+            if (video != null && !video.isEmpty()) {
+                auditorioService.uploadVideo(id, video);
+            }
+
+            // 5. Recuperar el auditorio actualizado para devolver el DTO completo con las URLs
+            return auditorioService.getAuditorioDTOById(id)
+                    .map(ResponseEntity::ok)
+                    .orElse(ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build());
+
+        } catch (RuntimeException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body("Error: " + e.getMessage());
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body("Error al actualizar auditorio: " + e.getMessage());
+        }
+    }
 }
 
